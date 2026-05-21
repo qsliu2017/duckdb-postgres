@@ -5,6 +5,8 @@
 #include "postgres_connection.hpp"
 #include "postgres_secrets.hpp"
 #include "storage/postgres_secret_storage.hpp"
+#include "storage/postgres_fdw_secret_storage.hpp"
+#include "duckdb/common/printer.hpp"
 #include "postgres_utils.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
@@ -30,10 +32,12 @@ unique_ptr<SecretEntry> GetSecret(ClientContext &context, const string &secret_n
 
 PostgresCatalog::PostgresCatalog(ClientContext &ctx, AttachedDatabase &db_p, string attach_path_p,
                                  AccessMode access_mode, string schema_to_load, PostgresIsolationLevel isolation_level,
-                                 const string &secret_name, SecretStorageTable secret_storage_table_p)
+                                 const string &secret_name, SecretStorageTable secret_storage_table_p,
+                                 SecretStorageFdw secret_storage_fdw_p)
     : Catalog(db_p), attach_path(std::move(attach_path_p)), access_mode(access_mode), isolation_level(isolation_level),
       schemas(*this, schema_to_load), connection_pool(make_shared_ptr<PostgresConnectionPool>(*this, ctx)),
-      default_schema(schema_to_load), secret_storage_table(std::move(secret_storage_table_p)) {
+      default_schema(schema_to_load), secret_storage_table(std::move(secret_storage_table_p)),
+      secret_storage_fdw(std::move(secret_storage_fdw_p)) {
 	auto secret_entry = GetSecretEntry(ctx, secret_name);
 	this->rds_token_config = PostgresAws::ExtractTokenConfigFromSecret(secret_entry);
 	if (!rds_token_config.Enabled()) {
@@ -210,6 +214,11 @@ void PostgresCatalog::ClearCache() {
 }
 
 void PostgresCatalog::RegisterSecretStorage() {
+	RegisterSecretStorageTable();
+	RegisterSecretStorageFdw();
+}
+
+void PostgresCatalog::RegisterSecretStorageTable() {
 	// SECRET_STORAGE_TABLE = '' is specified, in this case
 	// we don't even proble the DB
 	if (secret_storage_table.DisabledByUser()) {
@@ -264,6 +273,59 @@ void PostgresCatalog::RegisterSecretStorage() {
 			// Some other error has happened
 			throw;
 		}
+		return;
+	}
+}
+
+void PostgresCatalog::RegisterSecretStorageFdw() {
+	// SECRET_STORAGE_FDW '' explicitly opts out.
+	if (secret_storage_fdw.DisabledByUser()) {
+		return;
+	}
+
+	auto connection = connection_pool->GetConnection();
+	bool fdw_exists = secret_storage_fdw.Exists(connection.GetConnection());
+
+	string attached_database_name = GetAttached().GetName();
+
+	if (!fdw_exists) {
+		if (secret_storage_fdw.create_if_missing) {
+			string err = secret_storage_fdw.Create(connection.GetConnection());
+			if (!err.empty()) {
+				throw IOException("Error creating FDW \"%s\" in attached database \"%s\": %s",
+				                  secret_storage_fdw.name, attached_database_name, err);
+			}
+		} else if (secret_storage_fdw.specified_explicitly) {
+			// Wrapper missing and not requested to create -- the storage just won't be registered.
+			Printer::PrintF("WARN: foreign data wrapper '%s' does not exist in attached database '%s'; "
+			                "FDW-backed secret storage will not be registered\n",
+			                secret_storage_fdw.name, attached_database_name);
+			return;
+		} else {
+			// Default name + not present: silently skip.
+			return;
+		}
+	}
+
+	auto &secret_manager = SecretManager::Get(GetAttached().GetDatabase());
+	auto secret_storage_name = "postgres_fdw_" + attached_database_name;
+
+	for (;;) {
+		try {
+			auto secret_storage = make_uniq<PostgresFdwSecretStorage>(secret_storage_name, attached_database_name,
+			                                                          secret_storage_fdw.name);
+			secret_manager.LoadSecretStorage(std::move(secret_storage));
+		} catch (const InvalidConfigurationException &e) {
+			string error = e.what();
+			if (error.find("already registered") != std::string::npos) {
+				return;
+			}
+			if (error.find("tie break score collides") != std::string::npos) {
+				continue;
+			}
+			throw;
+		}
+		return;
 	}
 }
 

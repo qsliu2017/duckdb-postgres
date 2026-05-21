@@ -22,6 +22,9 @@ static unique_ptr<Catalog> PostgresAttach(optional_ptr<StorageExtensionInfo> sto
 	PostgresIsolationLevel isolation_level = PostgresIsolationLevel::REPEATABLE_READ;
 	string secret_storage_table_name;
 	bool secret_storage_table_specified_explicitly = false;
+	string secret_storage_fdw_name;
+	bool secret_storage_fdw_specified_explicitly = false;
+	bool create_secret_storage_fdw = false;
 	for (auto &entry : attach_options.options) {
 		auto lower_name = StringUtil::Lower(entry.first);
 		if (lower_name == "secret") {
@@ -45,15 +48,22 @@ static unique_ptr<Catalog> PostgresAttach(optional_ptr<StorageExtensionInfo> sto
 		} else if (lower_name == "secret_storage_table") {
 			secret_storage_table_name = entry.second.ToString();
 			secret_storage_table_specified_explicitly = true;
+		} else if (lower_name == "secret_storage_fdw") {
+			secret_storage_fdw_name = entry.second.ToString();
+			secret_storage_fdw_specified_explicitly = true;
+		} else if (lower_name == "create_secret_storage_fdw") {
+			create_secret_storage_fdw = entry.second.GetValue<bool>();
 		} else {
 			throw BinderException("Unrecognized option for Postgres attach: %s", entry.first);
 		}
 	}
 	SecretStorageTable secret_storage_table(std::move(secret_storage_table_name),
 	                                        secret_storage_table_specified_explicitly);
+	SecretStorageFdw secret_storage_fdw(std::move(secret_storage_fdw_name),
+	                                    secret_storage_fdw_specified_explicitly, create_secret_storage_fdw);
 	return make_uniq<PostgresCatalog>(context, db, std::move(attach_path), attach_options.access_mode,
 	                                  std::move(schema_to_load), isolation_level, secret_name,
-	                                  std::move(secret_storage_table));
+	                                  std::move(secret_storage_table), std::move(secret_storage_fdw));
 }
 
 static unique_ptr<TransactionManager> PostgresCreateTransactionManager(optional_ptr<StorageExtensionInfo> storage_info,

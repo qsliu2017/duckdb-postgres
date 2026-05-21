@@ -18,6 +18,7 @@
 #include "storage/postgres_schema_set.hpp"
 #include "storage/postgres_connection_pool.hpp"
 #include "storage/postgres_secret_storage.hpp"
+#include "storage/postgres_fdw_secret_storage.hpp"
 
 namespace duckdb {
 class PostgresCatalog;
@@ -27,7 +28,7 @@ class PostgresCatalog : public Catalog {
 public:
 	explicit PostgresCatalog(ClientContext &ctx, AttachedDatabase &db_p, string attach_path, AccessMode access_mode,
 	                         string schema_to_load, PostgresIsolationLevel isolation_level, const string &secret_name,
-	                         SecretStorageTable secret_storage_table_p);
+	                         SecretStorageTable secret_storage_table_p, SecretStorageFdw secret_storage_fdw_p);
 	~PostgresCatalog();
 
 	string attach_path;
@@ -109,6 +110,8 @@ private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
 
 	void RegisterSecretStorage();
+	void RegisterSecretStorageTable();
+	void RegisterSecretStorageFdw();
 
 	static unique_ptr<SecretEntry> GetSecretEntry(ClientContext &ctx, const std::string &secret_name);
 	static string CreateConnectionString(optional_ptr<SecretEntry> secret_entry, const string &attach_path);
@@ -119,6 +122,7 @@ private:
 	shared_ptr<PostgresConnectionPool> connection_pool;
 	string default_schema;
 	SecretStorageTable secret_storage_table;
+	SecretStorageFdw secret_storage_fdw;
 
 	PostgresAwsRdsTokenConfig rds_token_config;
 	std::mutex rds_token_mutex;

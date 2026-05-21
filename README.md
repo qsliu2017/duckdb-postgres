@@ -97,6 +97,52 @@ ATTACH '' AS rds_db (TYPE POSTGRES, SECRET rds_secret);
 - **Token Expiration**: RDS auth tokens expire after 15 minutes max. The extension caches tokens for `AWS_RDS_IAM_TOKEN_EXPIRATION_SECONDS - 60` seconds, so new pool connections reuse the cached token rather than obtaining new IAM token each time.
 - **AWS Credentials**: The extension uses the [default credentials provider chain](https://docs.aws.amazon.com/sdk-for-cpp/v1/developer-guide/credproviders.html#credproviders-default-credentials-provider-chain), the credential providers are currently NOT configurable.
 
+## Sourcing DuckDB secrets from a Postgres FDW
+
+In addition to storing secrets in a custom table (`SECRET_STORAGE_TABLE`), the
+extension can store and load DuckDB secrets as Postgres `CREATE SERVER` +
+`CREATE USER MAPPING` rows on a designated foreign-data wrapper. This mirrors
+the catalog shape `pg_duckdb` uses, so administrators can manage DuckDB
+credentials with standard FDW DDL, GRANT, and `pg_dump` semantics.
+
+```sql
+ATTACH 'dbname=mydb' AS pg (TYPE POSTGRES,
+                            SECRET_STORAGE_FDW 'duckdb_secrets_fdw',
+                            CREATE_SECRET_STORAGE_FDW TRUE);
+
+CREATE SECRET my_s3 IN postgres_fdw_pg
+  (TYPE S3, KEY_ID '...', SECRET '...', REGION 'us-east-1');
+```
+
+The DuckDB-side `CREATE SECRET` translates into:
+
+```sql
+CREATE SERVER duckdb_secret_my_s3 TYPE 's3' FOREIGN DATA WRAPPER duckdb_secrets_fdw
+  OPTIONS (region 'us-east-1');
+CREATE USER MAPPING FOR CURRENT_USER SERVER duckdb_secret_my_s3
+  OPTIONS (key_id '...', secret '...');
+```
+
+Non-sensitive options live on the SERVER; keys flagged by the DuckDB secret
+type's `redact_keys` go on the USER MAPPING. Externally created rows are also
+visible to DuckDB as long as the server name starts with `duckdb_secret_` and
+lives under the configured FDW; rows where a sensitive key is placed on
+SERVER are skipped with a warning.
+
+`DROP SECRET name FROM postgres_fdw_<db>` issues `DROP SERVER
+duckdb_secret_<name> CASCADE`.
+
+Options accepted at `ATTACH` time:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `SECRET_STORAGE_FDW`        | unset    | Name of the FDW to source secrets from. Pass `''` to opt out entirely. |
+| `CREATE_SECRET_STORAGE_FDW` | `FALSE`  | Create a handler-less wrapper with the configured name if it doesn't exist. Requires superuser. |
+
+`CURRENT_USER` is the Postgres role the attached connection authenticated as,
+so a single ATTACH sees one user's secret set. For true per-DuckDB-user
+scoping, ATTACH separately as each role.
+
 ## Building & Loading the Extension
 
 The DuckDB submodule must be initialized prior to building.
